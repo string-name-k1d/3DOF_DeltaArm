@@ -5,8 +5,9 @@
 - `config/arm_params.yaml`: default geometry, limits, sim startup, controller,
   driver and manual settings.
 - `config/arm_gen0_params.yaml`: alternate gen-0 geometry.
-- `SERIAL_DEVICE` in `.env`: serial port. `arm_bringup.launch.py` applies it to
-  the driver **after** the YAML so a stale installed `port_name` cannot win.
+- `SERIAL_DEVICE` environment variable: serial port (tmux default `/dev/ttyUSB0`).
+  `arm_bringup.launch.py` applies it to the driver **after** the YAML so a stale
+  installed `port_name` cannot win.
 - `enable_motion`, `publish_joints`, `manual`, `driver`, `interface`: launch-only
   switches. Never put them in YAML.
 

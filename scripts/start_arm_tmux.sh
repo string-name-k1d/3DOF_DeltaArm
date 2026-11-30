@@ -15,6 +15,8 @@ Options:
   --window NAME    first window name
   --no-attach      do not attach after creating the session
   --               remaining arguments go to hardware.launch.py
+
+Defaults match the miniPC. Export variables to override; .env is not sourced.
 EOF
 }
 
@@ -48,17 +50,14 @@ else
   REPO_DIR="$(dirname "$PARENT")"
 fi
 
-ENV_FILES=()
-[ -f "$REPO_DIR/.env" ] && ENV_FILES+=("$REPO_DIR/.env")
-[ -f "$ARM_DIR/.env" ]  && ENV_FILES+=("$ARM_DIR/.env")
+# Built-in values match the miniPC. Export a variable to override it; .env
+# files are intentionally not sourced.
+export ROS_DISTRO="${ROS_DISTRO:-humble}"
+export ARM_TMUX_SESSION="${ARM_TMUX_SESSION:-arm}"
+export SERIAL_DEVICE="${SERIAL_DEVICE:-/dev/ttyUSB0}"
+export ARM_PARAMS_FILE="${ARM_PARAMS_FILE:-}"
 
-set -a
-for env_file in "${ENV_FILES[@]}"; do
-  . "$env_file"
-done
-set +a
-
-[ -n "$SESSION" ] || SESSION="${ARM_TMUX_SESSION:-arm}"
+[ -n "$SESSION" ] || SESSION="$ARM_TMUX_SESSION"
 
 ARM_WS="${ARM_WS:-}"
 if [ -z "$ARM_WS" ]; then
@@ -70,7 +69,7 @@ if [ -z "$ARM_WS" ]; then
   fi
 fi
 SETUP_PATH="$ARM_WS/install/setup.bash"
-[ -f "$SETUP_PATH" ] || die "workspace setup not found: $SETUP_PATH (set ARM_WS in .env)"
+[ -f "$SETUP_PATH" ] || die "workspace setup not found: $SETUP_PATH (export ARM_WS)"
 
 PARAMS=""
 if [ -n "${ARM_PARAMS_FILE:-}" ]; then
@@ -78,7 +77,7 @@ if [ -n "${ARM_PARAMS_FILE:-}" ]; then
     /*) PARAMS="$ARM_PARAMS_FILE" ;;
     *)  PARAMS="$ARM_DIR/$ARM_PARAMS_FILE" ;;
   esac
-  [ -f "$PARAMS" ] || die "parameter file not found: $PARAMS (fix ARM_PARAMS_FILE in .env)"
+  [ -f "$PARAMS" ] || die "parameter file not found: $PARAMS (fix ARM_PARAMS_FILE)"
 fi
 
 if [ -x "$REPO_DIR/scripts/stop_sim.sh" ]; then
@@ -89,16 +88,10 @@ fi
 
 q() { printf '%q' "$1"; }
 
-ENV_STEP=""
-for env_file in "${ENV_FILES[@]}"; do
-  ENV_STEP+=". $(q "$env_file") && "
-done
-
-PORT_STEP=""
-[ -n "${SERIAL_DEVICE:-}" ] && PORT_STEP="export SERIAL_DEVICE=$(q "$SERIAL_DEVICE") && "
+PORT_STEP="export SERIAL_DEVICE=$(q "$SERIAL_DEVICE") && "
 
 CLEAN_ENV="unset BASH_ENV AMENT_PREFIX_PATH COLCON_PREFIX_PATH CMAKE_PREFIX_PATH PYTHONPATH LD_LIBRARY_PATH ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION; "
-PREFIX="cd $(q "$ARM_DIR") && ${CLEAN_ENV}${ENV_STEP}${PORT_STEP}. $(q "$SETUP_PATH") && "
+PREFIX="cd $(q "$ARM_DIR") && ${CLEAN_ENV}${PORT_STEP}. $(q "$SETUP_PATH") && "
 
 motion=1
 for arg in "${LAUNCH_ARGS[@]}"; do
@@ -133,13 +126,9 @@ window_exists() {
 if [ "$session_exists" = 0 ]; then
   echo "start_arm_tmux.sh: creating local session '$SESSION'"
   echo "start_arm_tmux.sh: arm    = $ARM_DIR"
-  echo "start_arm_tmux.sh: env    = ${ENV_FILES[*]:-(none)}"
+  echo "start_arm_tmux.sh: config = built-in miniPC defaults (export to override)"
   echo "start_arm_tmux.sh: setup  = $SETUP_PATH"
-  if [ -n "${SERIAL_DEVICE:-}" ]; then
-    echo "start_arm_tmux.sh: port   = $SERIAL_DEVICE (SERIAL_DEVICE)"
-  else
-    echo "start_arm_tmux.sh: port   = (unset; driver default /dev/ttyUSB0)"
-  fi
+  echo "start_arm_tmux.sh: port   = $SERIAL_DEVICE (SERIAL_DEVICE)"
   if [ -n "$PARAMS" ]; then
     echo "start_arm_tmux.sh: params = $PARAMS"
   else

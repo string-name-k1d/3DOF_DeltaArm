@@ -45,8 +45,9 @@
 - Required processes in `sim_2d.launch.py` are fatal on exit to avoid a hung
   launch after a window close or node crash.
 - `scripts/start_arm_tmux.sh` runs entirely on the miniPC: no SSH, no remote
-  tmux. Each pane clears inherited ROS variables, sources `.env`, then sources
-  `<workspace>/install/setup.bash`.
+  tmux. Each pane clears inherited ROS variables, uses exported overrides or
+  built-in miniPC defaults, then sources `<workspace>/install/setup.bash`.
+  `.env` files are not sourced by the tmux launchers.
 
 ## Build
 

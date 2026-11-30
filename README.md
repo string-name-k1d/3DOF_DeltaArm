@@ -40,7 +40,8 @@ ros2 launch arm manual.launch.py                   # attach keyboard control
 ```
 
 On the miniPC, `scripts/start_arm_tmux.sh` runs the whole stack locally (no
-SSH) in tmux. `SERIAL_DEVICE` always comes from the miniPC's `.env`.
+SSH) in tmux. It does not source `.env`: values are exported overrides or
+built-in miniPC defaults, including `SERIAL_DEVICE=/dev/ttyUSB0`.
 
 `control:=false` disables the action server and driver target subscription;
 `manual:=true` adds `arm_manual`. See

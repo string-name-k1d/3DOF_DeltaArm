@@ -5,16 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<'EOF'
-Local miniPC arm session:
-  ./scripts/start_arm_tmux.sh                     local session "arm"
-  ./scripts/start_arm_tmux.sh control:=false      feedback only
+Manual control and feedback for an arm:
+  ./scripts/start_arm_tmux.sh                     use an already running arm
+  ./scripts/start_arm_tmux.sh --start-arm         start the arm too
   ./scripts/start_arm_tmux.sh --session fyp --no-attach
 
 Options:
   --session NAME   tmux session name
   --window NAME    first window name
+  --start-arm      launch arm hardware.launch.py before manual control
   --no-attach      do not attach after creating the session
-  --               remaining arguments go to hardware.launch.py
+  --               accept hardware launch settings
 
 Defaults match the miniPC. Export variables to override; .env is not sourced.
 EOF
@@ -25,6 +26,7 @@ die() { echo "start_arm_tmux.sh: $*" >&2; exit 2; }
 SESSION=""
 WINDOW="arm"
 ATTACH=1
+START_ARM=0
 LAUNCH_ARGS=()
 
 while [ $# -gt 0 ]; do
@@ -32,6 +34,7 @@ while [ $# -gt 0 ]; do
     -h|--help)   usage; exit 0 ;;
     --session)   [ $# -ge 2 ] || die "missing value for $1"; SESSION="$2"; shift 2 ;;
     --window)    [ $# -ge 2 ] || die "missing value for $1"; WINDOW="$2"; shift 2 ;;
+    --start-arm) START_ARM=1; shift ;;
     --no-attach) ATTACH=0; shift ;;
     --)          shift; LAUNCH_ARGS+=("$@"); break ;;
     -*)          die "unknown option: $1" ;;
@@ -146,11 +149,16 @@ else
   target="$SESSION:$WINDOW"
   tmux set-option -w -t "$target" pane-border-status top
   tmux set-option -w -t "$target" pane-border-format ' #{pane_title} '
-  tmux select-pane -t "$target.0" -T 'hardware (ros2 launch arm)'
-  tmux send-keys -t "$target.0" "$HW_LINE" C-m
-  tmux split-window -h -t "$target"
-  tmux select-pane -t "$target.1" -T 'manual (WASD + Z/X, Q quits)'
-  tmux send-keys -t "$target.1" "$MANUAL_LINE" C-m
+  if [ "$START_ARM" = 1 ]; then
+    tmux select-pane -t "$target.0" -T 'hardware (ros2 launch arm)'
+    tmux send-keys -t "$target.0" "$HW_LINE" C-m
+    tmux split-window -h -t "$target"
+    tmux select-pane -t "$target.1" -T 'manual (WASD + Z/X, Q quits)'
+    tmux send-keys -t "$target.1" "$MANUAL_LINE" C-m
+  else
+    tmux select-pane -t "$target.0" -T 'manual (WASD + Z/X, Q quits)'
+    tmux send-keys -t "$target.0" "$MANUAL_LINE" C-m
+  fi
 fi
 
 if window_exists "$SESSION" feedback; then
@@ -172,8 +180,13 @@ echo "  $STOP_SIM"
 
 [ "$ATTACH" = 1 ] || exit 0
 
+manual_pane=0
+if tmux list-panes -t "$SESSION:$WINDOW" -F '#{pane_index}' 2>/dev/null | grep -qx 1; then
+  manual_pane=1
+fi
+
 tmux select-window -t "$SESSION:$WINDOW"
-tmux select-pane -t "$SESSION:$WINDOW.1"
+tmux select-pane -t "$SESSION:$WINDOW.$manual_pane"
 if [ -n "${TMUX:-}" ]; then
   exec tmux switch-client -t "$SESSION"
 else

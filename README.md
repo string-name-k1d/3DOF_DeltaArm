@@ -39,9 +39,7 @@ ros2 launch arm_gazebo sim_3d.launch.py            # 3-D sim (separate pkg)
 ros2 launch arm manual.launch.py                   # attach keyboard control
 ```
 
-On the miniPC, `scripts/start_arm_tmux.sh` runs the whole stack locally (no
-SSH) in tmux. It does not source `.env`: values are exported overrides or
-built-in miniPC defaults, including `SERIAL_DEVICE=/dev/ttyUSB0`.
+On the miniPC, `scripts/start_arm_tmux.sh` opens manual control and feedback windows for a running arm. Pass `--start-arm` to launch `hardware.launch.py` in that window first. The parent project starts the hardware in its main tmux session.
 
 `control:=false` disables the action server and driver target subscription;
 `manual:=true` adds `arm_manual`. See

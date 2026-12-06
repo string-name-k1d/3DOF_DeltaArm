@@ -31,6 +31,8 @@ constexpr float kTwoPiOver3 = 2.0943951023931953f;
 DeltaArm::ArmMechConfig defaultLimb(int leg)
 {
   DeltaArm::ArmMechConfig c;
+  c.raw_motor_clamp = false;
+  c.bypass_reachability = false;
   c.plane_angle = leg * kTwoPiOver3;
   return c;
 }
@@ -42,7 +44,7 @@ DeltaArm::ArmMechConfig defaultLimb(int leg)
 // only mean anything if they describe the real linkage.
 DeltaArm::ArmMechConfig gen0Limb(int leg)
 {
-  DeltaArm::ArmMechConfig c;
+  auto c = defaultLimb(leg);
   c.base_radius = 100.0f;
   c.platform_radius = 32.5f;
   c.lower_arm_len = 250.0f;
@@ -52,7 +54,6 @@ DeltaArm::ArmMechConfig gen0Limb(int leg)
   c.servo_rod_len = 60.0f;
   c.arm_attach_dist = 52.0f;
   c.arm_attach_offset = 20.5f;
-  c.plane_angle = leg * kTwoPiOver3;
   return c;
 }
 
@@ -73,27 +74,112 @@ TEST(DeltaArm, MotorBookkeeping)
   EXPECT_FLOAT_EQ(m.tar_pos, 45.0f);
 }
 
+TEST(DeltaArm, Gen0ServoStopInGuardedAndRawModes)
+{
+  for (const bool raw : {false, true}) {
+    SCOPED_TRACE(raw ? "raw motor clamp" : "guarded");
+    auto configs = limbs(&gen0Limb);
+    for (auto & c : configs) {
+      c.raw_motor_clamp = raw;
+      c.motor_angle_max = 110.0f;
+    }
+    DeltaArm::Arm arm(nullptr);
+    arm.set_geometry(configs);
+
+    const auto control = arm.set_tar_pos(0.0f, 0.0f, -0.28f);
+    ASSERT_TRUE(control.reached) << control.reason;
+    float before[3] = {};
+    arm.get_motor_targets(before);
+    for (float motor : before)
+      ASSERT_NEAR(motor, 83.461f, 0.01f);
+
+    // This centered goal needs 114.61 degrees on each servo.
+    const auto deep = arm.set_tar_pos(0.0f, 0.0f, -0.325f);
+    ASSERT_EQ(deep.reached, raw) << deep.reason;
+    float after[3] = {};
+    arm.get_motor_targets(after);
+    if (raw) {
+      for (int leg = 0; leg < 3; ++leg)
+        EXPECT_FLOAT_EQ(after[leg], configs[leg].motor_angle_max);
+    } else {
+      EXPECT_FALSE(deep.reason.empty());
+      for (int leg = 0; leg < 3; ++leg)
+        EXPECT_FLOAT_EQ(after[leg], before[leg]);
+      const auto target = arm.get_tar_pos();
+      EXPECT_FLOAT_EQ(target.x, 0.0f);
+      EXPECT_FLOAT_EQ(target.y, 0.0f);
+      EXPECT_FLOAT_EQ(target.z, -0.28f);
+    }
+  }
+}
+
+TEST(DeltaArm, RawGen0FeedbackReproducesAmbiguousMotorReading)
+{
+  auto configs = limbs(&gen0Limb);
+  for (auto & c : configs) c.raw_motor_clamp = true;
+  DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(configs);
+
+  // Use the cosine rule on the shaft, horn pin and arm socket triangle.
+  // This calculates the motor reading without calling either library solve.
+  const auto & c = configs[0];
+  const auto motor_degrees = [&c](double arm_degrees) {
+    const double a = arm_degrees * kDegToRad;
+    const double x = c.base_radius - c.servo_radius +
+      c.arm_attach_dist * std::cos(a) - c.arm_attach_offset * std::sin(a);
+    const double y = -c.servo_z - c.arm_attach_dist * std::sin(a) -
+      c.arm_attach_offset * std::cos(a);
+    const double d = std::hypot(x, y);
+    const double horn = c.upper_rod_len;
+    const double rod = c.servo_rod_len;
+    const double pin_angle = std::acos((d*d + horn*horn - rod*rod) / (2.0*d*horn));
+    return (pin_angle - std::atan2(y, x)) * kRadToDeg;
+  };
+
+  constexpr float reading = 16.23f;
+  ASSERT_NEAR(motor_degrees(0.206), reading, 0.005);
+  ASSERT_NEAR(motor_degrees(157.598), reading, 0.005);
+  // Half a 0.125 degree arm sample at either solution changes the motor
+  // reading by at most 0.19 degrees for this geometry.
+  constexpr double tolerance = 0.20;
+  ASSERT_GT(std::abs(motor_degrees(45.0) - reading), tolerance);
+  const float estimate = arm.arm_angle_from_motor_deg(reading, 0);
+  ASSERT_TRUE(std::isfinite(estimate));
+  EXPECT_NEAR(motor_degrees(estimate), reading, tolerance);
+}
+
 TEST(DeltaArm, SetTarPosRunsPipeline)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
   const DeltaArm::TargetResult r = arm.set_tar_pos(0.0f, 0.0f, -0.28f);
 
   float targets[3] = {0.0f, 0.0f, 0.0f};
   arm.get_motor_targets(targets);
 
-  ASSERT_EQ(sizeof(targets) / sizeof(targets[0]), 3u);
-  EXPECT_TRUE(r.reached) << r.reason;
+  ASSERT_TRUE(r.reached) << r.reason;
+  // The centered target gives the same 51.346 degree command on all three limbs.
+  for (float target : targets)
+    EXPECT_NEAR(target, 51.346f, 0.01f);
 }
 
 TEST(DeltaArm, EmergencyStopZeroesOutputs)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
-  arm.set_tar_pos(0.0f, 0.0f, -0.28f);
+  ASSERT_TRUE(arm.set_tar_pos(-0.02f, 0.04f, -0.28f).reached);
+  arm.apply();
+  const auto before = arm.get_cur_pos();
+  ASSERT_NEAR(before.x, -0.02f, 0.003f);
+  ASSERT_NEAR(before.y, 0.04f, 0.003f);
+  ASSERT_NEAR(before.z, -0.28f, 0.003f);
 
   float targets[3] = {9.0f, 9.0f, 9.0f};
   arm.get_motor_targets(targets);
+  for (float target : targets)
+    ASSERT_GT(target, 0.0f);
 
   // Emergency stop must zero every motor target and the current pose.
   arm.stop();
@@ -112,6 +198,7 @@ TEST(DeltaArm, EmergencyStopZeroesOutputs)
 TEST(DeltaArm, MotorFeedbackUpdatesCurrentWithoutChangingTarget)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
 
   ASSERT_TRUE(arm.set_tar_pos(0.0f, 0.0f, -0.28f).reached);
@@ -143,6 +230,7 @@ TEST(DeltaArm, MotorFeedbackUpdatesCurrentWithoutChangingTarget)
 TEST(DeltaArm, IkFkRoundTrip)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
 
   const float kTol = 3.0e-3f;  // 3 mm
@@ -224,6 +312,7 @@ TEST(DeltaArm, IkFkRoundTripAcrossWorkspace)
 TEST(DeltaArm, IkFkRoundTripAboveNinetyDegrees)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
 
   const DeltaArm::Vec3 t{-0.12f, -0.07f, -0.25f};
@@ -335,6 +424,7 @@ TEST(DeltaArm, PoseNeedingPastServoStopIsRefusedNotClamped)
 TEST(DeltaArm, UnreachableGoalIsReportedAndKeepsTargets)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
 
   const DeltaArm::TargetResult ok = arm.set_tar_pos(0.0f, 0.0f, -0.28f);
@@ -367,6 +457,7 @@ TEST(DeltaArm, UnreachableGoalIsReportedAndKeepsTargets)
 TEST(DeltaArm, FourBarMotorAnglesInRangeAndMonotone)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
 
   arm.set_tar_pos(0.0f, 0.0f, -0.25f);
@@ -639,6 +730,7 @@ TEST(DeltaArm, CheckedInverseReportsOutOfClosureInsteadOfClamping)
 TEST(DeltaArm, RejectedGoalCommitsNothing)
 {
   DeltaArm::Arm arm(nullptr);
+  arm.set_geometry(limbs(&defaultLimb));
   arm.init();
 
   const DeltaArm::TargetResult ok = arm.set_tar_pos(0.0f, 0.0f, -0.28f);

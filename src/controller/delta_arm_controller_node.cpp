@@ -6,6 +6,8 @@
 #include <thread>
 #include <vector>
 
+#include "action_msgs/msg/goal_status.hpp"
+
 namespace DeltaArmRos {
 
 DeltaArmControllerNode::DeltaArmControllerNode(const rclcpp::NodeOptions& options)
@@ -182,6 +184,7 @@ void DeltaArmControllerNode::setupActionServer() {
         return;
     }
 
+    goal_event_pub_ = create_publisher<arm::msg::SetPositionEvent>("arm/set_pos_events", 100);
     action_server_ = rclcpp_action::create_server<SetPosition>(
         this, "arm/set_pos",
         std::bind(&DeltaArmControllerNode::handleGoal, this, std::placeholders::_1, std::placeholders::_2),
@@ -228,32 +231,63 @@ rclcpp_action::CancelResponse DeltaArmControllerNode::handleCancel(const std::sh
 }
 
 void DeltaArmControllerNode::executeAction(const std::shared_ptr<GoalHandle> goal_handle) {
-    {
-        std::lock_guard<std::mutex> lock(goal_mutex_);
-        if (goal_handle->get_goal_id() == active_goal_uuid_) {
-            current_goal_handle_ = goal_handle;
-        }
-    }
-    const auto goal = *goal_handle->get_goal();
+    using GoalStatus = action_msgs::msg::GoalStatus;
+    using GoalEvent = arm::msg::SetPositionEvent;
 
-    const float x = static_cast<float>(goal.target.linear.x);
-    const float y = static_cast<float>(goal.target.linear.y);
-    const float z = static_cast<float>(goal.target.linear.z);
+    GoalEvent event;
+    event.accepted_at = now();
+    event.phase = GoalEvent::PHASE_ACCEPTED;
+    event.goal_id.uuid = goal_handle->get_goal_id();
+    const auto goal = goal_handle->get_goal();
+    event.target.x = goal->target.linear.x;
+    event.target.y = goal->target.linear.y;
+    event.target.z = goal->target.linear.z;
+    event.frame_id = feedback_frame_;
+    event.action_status = GoalStatus::STATUS_ACCEPTED;
+    event.result_status = GoalEvent::RESULT_PENDING;
+    event.reason = GoalEvent::REASON_NONE;
 
-    auto is_current_goal = [this, &goal_handle]() {
-        std::lock_guard<std::mutex> lock(goal_mutex_);
-        return goal_handle->get_goal_id() == active_goal_uuid_;
-    };
-    auto finish = [this, &goal_handle](int status, bool success) {
+    auto finish = [this, &goal_handle, &event](uint8_t result_status, uint8_t reason,
+                                             const std::string& detail = {}) {
         auto result = std::make_shared<SetPosition::Result>();
-        result->status = status;
-        if (success) {
+        result->status = result_status;
+        if (reason == GoalEvent::REASON_REACHED) {
             goal_handle->succeed(result);
+            event.action_status = GoalStatus::STATUS_SUCCEEDED;
+        } else if (reason == GoalEvent::REASON_CANCELED) {
+            goal_handle->canceled(result);
+            event.action_status = GoalStatus::STATUS_CANCELED;
         } else {
             goal_handle->abort(result);
+            event.action_status = GoalStatus::STATUS_ABORTED;
         }
-        clearGoal(goal_handle);
+        event.phase = GoalEvent::PHASE_TERMINAL;
+        event.finished_at = now();
+        event.result_status = result_status;
+        event.reason = reason;
+        event.detail = detail;
+        goal_event_pub_->publish(event);
+        if (current_goal_handle_ == goal_handle) {
+            current_goal_handle_.reset();
+        }
     };
+
+    const float x = static_cast<float>(event.target.x);
+    const float y = static_cast<float>(event.target.y);
+    const float z = static_cast<float>(event.target.z);
+
+    // Keep goal handoff and each controller update in the same critical section.
+    std::unique_lock<std::mutex> goal_lock(goal_mutex_);
+    goal_event_pub_->publish(event);
+    if (event.goal_id.uuid != active_goal_uuid_) {
+        finish(SetPosition::Result::STATUS_POS_NOT_REACHED, GoalEvent::REASON_SUPERSEDED);
+        return;
+    }
+    current_goal_handle_ = goal_handle;
+    if (goal_handle->is_canceling()) {
+        finish(SetPosition::Result::STATUS_POS_NOT_REACHED, GoalEvent::REASON_CANCELED);
+        return;
+    }
 
     RCLCPP_INFO(get_logger(), "set_pos -> (%.3f, %.3f, %.3f)", x, y, z);
 
@@ -273,9 +307,10 @@ void DeltaArmControllerNode::executeAction(const std::shared_ptr<GoalHandle> goa
     }
     if (!reach.reached) {
         RCLCPP_WARN(get_logger(), "set_pos REJECTED (%.3f, %.3f, %.3f) m: %s", x, y, z, reach.reason.c_str());
-        finish(SetPosition::Result::STATUS_UNREACHABLE, false);
+        finish(SetPosition::Result::STATUS_UNREACHABLE, GoalEvent::REASON_INITIAL_UNREACHABLE, reach.reason);
         return;
     }
+    goal_lock.unlock();
 
     const auto start_time = std::chrono::steady_clock::now();
     const auto deadline = start_time + std::chrono::duration<double>(reach_timeout_);
@@ -289,17 +324,15 @@ void DeltaArmControllerNode::executeAction(const std::shared_ptr<GoalHandle> goa
         last_tick = tick;
         if (!(dt > 0.0)) dt = 1.0 / static_cast<double>(rate_hz);
 
-        if (!is_current_goal()) {
+        goal_lock.lock();
+        if (event.goal_id.uuid != active_goal_uuid_) {
             RCLCPP_INFO(get_logger(), "set_pos (%.3f, %.3f, %.3f) superseded by a newer goal", x, y, z);
-            finish(SetPosition::Result::STATUS_POS_NOT_REACHED, false);
+            finish(SetPosition::Result::STATUS_POS_NOT_REACHED, GoalEvent::REASON_SUPERSEDED);
             return;
         }
 
         if (goal_handle->is_canceling()) {
-            auto result = std::make_shared<SetPosition::Result>();
-            result->status = SetPosition::Result::STATUS_POS_NOT_REACHED;
-            goal_handle->canceled(result);
-            clearGoal(goal_handle);
+            finish(SetPosition::Result::STATUS_POS_NOT_REACHED, GoalEvent::REASON_CANCELED);
             return;
         }
 
@@ -332,7 +365,7 @@ void DeltaArmControllerNode::executeAction(const std::shared_ptr<GoalHandle> goa
         if (!reachable) {
             RCLCPP_WARN(get_logger(), "set_pos REJECTED mid-trajectory (%.3f, %.3f, %.3f) m: %s",
                         setpoint.x, setpoint.y, setpoint.z, reason.c_str());
-            finish(SetPosition::Result::STATUS_UNREACHABLE, false);
+            finish(SetPosition::Result::STATUS_UNREACHABLE, GoalEvent::REASON_TRAJECTORY_UNREACHABLE, reason);
             return;
         }
 
@@ -350,7 +383,7 @@ void DeltaArmControllerNode::executeAction(const std::shared_ptr<GoalHandle> goa
         const double error = std::sqrt(dx * dx + dy * dy + dz * dz);
 
         if (error <= reach_tolerance_ && trajectory_done) {
-            finish(SetPosition::Result::STATUS_OK, true);
+            finish(SetPosition::Result::STATUS_OK, GoalEvent::REASON_REACHED);
             return;
         }
 
@@ -359,18 +392,13 @@ void DeltaArmControllerNode::executeAction(const std::shared_ptr<GoalHandle> goa
                         "set_pos NOT REACHED (%.3f, %.3f, %.3f) m: %.1f mm from target "
                         "(tolerance %.1f mm, timeout %.1f s)",
                         x, y, z, error * 1000.0, reach_tolerance_ * 1000.0, reach_timeout_);
-            finish(SetPosition::Result::STATUS_POS_NOT_REACHED, false);
+            finish(SetPosition::Result::STATUS_POS_NOT_REACHED, GoalEvent::REASON_TIMEOUT);
             return;
         }
 
+        goal_lock.unlock();
         std::this_thread::sleep_until(tick + tick_period);
     }
-}
-
-void DeltaArmControllerNode::clearGoal(const std::shared_ptr<GoalHandle>& goal_handle) {
-    std::lock_guard<std::mutex> lock(goal_mutex_);
-    if (current_goal_handle_ == goal_handle)
-        current_goal_handle_.reset();
 }
 
 void DeltaArmControllerNode::onMotorFeedback(const arm::msg::MotorFeedback::SharedPtr msg) {

@@ -16,10 +16,12 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
+find_package(builtin_interfaces REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(action_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(unique_identifier_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 
 option(ARM_BUILD_SFML_SIM "Build the optional 2-D SFML visualiser" ON)
@@ -38,6 +40,7 @@ set(arm_msg_files
   "msg/ArmPosition.msg"
   "msg/MotorFeedback.msg"
   "msg/MotorTargets.msg"
+  "msg/SetPositionEvent.msg"
 )
 set(arm_action_files
   "action/SetPosition.action"
@@ -46,7 +49,7 @@ set(arm_action_files
 rosidl_generate_interfaces(${PROJECT_NAME}
   ${arm_msg_files}
   ${arm_action_files}
-  DEPENDENCIES std_msgs geometry_msgs action_msgs
+  DEPENDENCIES builtin_interfaces std_msgs geometry_msgs action_msgs unique_identifier_msgs
 )
 
 if(NOT EXISTS
@@ -84,7 +87,8 @@ target_link_libraries(arm_lib fsuartservo)
 
 function(arm_link_ros TARGET)
   ament_target_dependencies(${TARGET}
-    rclcpp rclcpp_action std_msgs geometry_msgs action_msgs sensor_msgs
+    rclcpp rclcpp_action builtin_interfaces std_msgs geometry_msgs action_msgs sensor_msgs
+    unique_identifier_msgs
   )
   rosidl_get_typesupport_target(cpp_typesupport_target
     ${PROJECT_NAME} "rosidl_typesupport_cpp")
@@ -176,6 +180,13 @@ if(BUILD_TESTING)
   install(TARGETS test_arm
     RUNTIME DESTINATION lib/${PROJECT_NAME}
   )
+
+  ament_add_gtest(test_set_position_events
+    test/test_set_position_events.cpp
+    src/controller/delta_arm_controller_node.cpp
+  )
+  arm_ros_target(test_set_position_events)
+  target_link_libraries(test_set_position_events arm_kinematics)
 endif()
 
 ament_export_dependencies(rosidl_default_runtime)

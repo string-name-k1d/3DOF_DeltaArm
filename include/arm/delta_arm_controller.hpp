@@ -16,6 +16,7 @@
 #include "arm/msg/arm_position.hpp"
 #include "arm/msg/motor_feedback.hpp"
 #include "arm/msg/motor_targets.hpp"
+#include "arm/msg/set_position_event.hpp"
 #include "arm/delta_arm.hpp"
 #include "arm/trajectory_modifier.hpp"
 
@@ -37,7 +38,6 @@ private:
   void setupActionServer();
   void setupMotorFeedback();
   void setupPositionFeedback();
-  void clearGoal(const std::shared_ptr<GoalHandle> & goal_handle);
   void publishPosition();
   void publishTargets(const float * angles);
   void onMotorFeedback(const arm::msg::MotorFeedback::SharedPtr msg);
@@ -53,6 +53,7 @@ private:
   rclcpp::CallbackGroup::SharedPtr action_cb_group_;
   rclcpp::Publisher<arm::msg::MotorTargets>::SharedPtr motor_pub_;
   rclcpp::Publisher<arm::msg::ArmPosition>::SharedPtr pos_pub_;
+  rclcpp::Publisher<arm::msg::SetPositionEvent>::SharedPtr goal_event_pub_;
   rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joints_pub_;
   rclcpp::Subscription<arm::msg::MotorFeedback>::SharedPtr motor_fb_sub_;
   rclcpp::TimerBase::SharedPtr feedback_timer_;
